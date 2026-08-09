@@ -14,16 +14,10 @@ app = FastAPI(
 )
 
 
-# =========================================================
-# CORS
-# =========================================================
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "https://poker-management-rho.vercel.app",
+        "http://localhost:5173"
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -80,10 +74,7 @@ def create_session(
 ):
     game_type = session.game_type.upper()
 
-    if game_type not in [
-        "POKER",
-        "TEEN_PATTI"
-    ]:
+    if game_type not in ["POKER", "TEEN_PATTI"]:
         raise HTTPException(
             status_code=400,
             detail="Game type must be POKER or TEEN_PATTI"
@@ -164,10 +155,10 @@ def add_player_to_session(
             detail="Player already added to session"
         )
 
-    if data.starting_chips < 0:
+    if data.starting_chips <= 0:
         raise HTTPException(
             status_code=400,
-            detail="Starting chips cannot be negative"
+            detail="Starting chips must be greater than 0"
         )
 
     if data.starting_chips > session.available_bank_chips:
@@ -183,22 +174,22 @@ def add_player_to_session(
         session_id=session_id,
         player_id=data.player_id,
         current_chips=data.starting_chips,
-        status="ACTIVE"
+        status="ACTIVE",
+        cashout_chips=None,
+        tracking_difference=None
     )
 
     session.available_bank_chips -= data.starting_chips
 
+    transaction = models.Transaction(
+        session_id=session_id,
+        player_id=data.player_id,
+        transaction_type="BUY_IN",
+        chip_amount=data.starting_chips
+    )
+
     db.add(session_player)
-
-    if data.starting_chips > 0:
-        transaction = models.Transaction(
-            session_id=session_id,
-            player_id=data.player_id,
-            transaction_type="BUY_IN",
-            chip_amount=data.starting_chips
-        )
-
-        db.add(transaction)
+    db.add(transaction)
 
     db.commit()
     db.refresh(session_player)
@@ -207,13 +198,13 @@ def add_player_to_session(
         "message": "Player added to session",
         "player_id": player.id,
         "player_name": player.name,
-        "starting_chips": session_player.current_chips,
+        "starting_chips": data.starting_chips,
         "available_bank_chips": session.available_bank_chips
     }
 
 
 # =========================================================
-# BANK / PLAYER TRANSACTIONS
+# REBUY / RETURN CHIPS
 # =========================================================
 
 @app.post("/sessions/{session_id}/transactions")
@@ -274,7 +265,12 @@ def create_transaction(
             detail="chip_amount must be greater than 0"
         )
 
+    # -----------------------------------------------------
+    # REBUY
+    # -----------------------------------------------------
+
     if transaction_type == "REBUY":
+
         if data.chip_amount > session.available_bank_chips:
             raise HTTPException(
                 status_code=400,
@@ -285,20 +281,21 @@ def create_transaction(
             )
 
         session.available_bank_chips -= data.chip_amount
+
         session_player.current_chips += data.chip_amount
 
-    elif transaction_type == "RETURN_CHIPS":
-        if data.chip_amount > session_player.current_chips:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"Player does not have enough chips. "
-                    f"Current chips: {session_player.current_chips}"
-                )
-            )
+    # -----------------------------------------------------
+    # RETURN CHIPS
+    # -----------------------------------------------------
 
-        session_player.current_chips -= data.chip_amount
+    elif transaction_type == "RETURN_CHIPS":
+
         session.available_bank_chips += data.chip_amount
+
+        session_player.current_chips = max(
+            0,
+            session_player.current_chips - data.chip_amount
+        )
 
     transaction = models.Transaction(
         session_id=session_id,
@@ -308,6 +305,7 @@ def create_transaction(
     )
 
     db.add(transaction)
+
     db.commit()
     db.refresh(transaction)
 
@@ -316,7 +314,6 @@ def create_transaction(
         "transaction_id": transaction.id,
         "transaction_type": transaction.transaction_type,
         "chip_amount": transaction.chip_amount,
-        "player_current_chips": session_player.current_chips,
         "available_bank_chips": session.available_bank_chips
     }
 
@@ -344,13 +341,21 @@ def record_hand(
     if session.status != "ACTIVE":
         raise HTTPException(
             status_code=400,
-            detail="Cannot record a hand for an inactive session"
+            detail="Session is not active"
         )
 
-    if not data.results:
+    game_type = data.game_type.upper()
+
+    if game_type != session.game_type:
         raise HTTPException(
             status_code=400,
-            detail="At least one hand result is required"
+            detail="Hand game type does not match session game type"
+        )
+
+    if len(data.results) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="A hand must contain at least two players"
         )
 
     player_ids = [
@@ -361,40 +366,35 @@ def record_hand(
     if len(player_ids) != len(set(player_ids)):
         raise HTTPException(
             status_code=400,
-            detail="A player cannot appear more than once in a hand"
+            detail="A player cannot appear more than once in the same hand"
         )
 
-    # -----------------------------------------------------
-    # BET / PAYOUT / FOLD VALIDATION
-    # -----------------------------------------------------
+    total_chip_change = sum(
+        result.chip_change
+        for result in data.results
+    )
+
+    if total_chip_change != 0:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Hand does not balance. "
+                f"Difference: {total_chip_change}"
+            )
+        )
 
     for result in data.results:
 
         if result.bet_amount < 0:
             raise HTTPException(
                 status_code=400,
-                detail=(
-                    f"Bet amount cannot be negative "
-                    f"for player {result.player_id}"
-                )
+                detail="Bet amount cannot be negative"
             )
 
         if result.payout < 0:
             raise HTTPException(
                 status_code=400,
-                detail=(
-                    f"Payout cannot be negative "
-                    f"for player {result.player_id}"
-                )
-            )
-
-        if result.folded and result.payout > 0:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"Player {result.player_id} is folded "
-                    f"and cannot receive a payout"
-                )
+                detail="Payout cannot be negative"
             )
 
         expected_change = (
@@ -408,75 +408,9 @@ def record_hand(
                 detail=(
                     f"Invalid chip change for player "
                     f"{result.player_id}. "
-                    f"Expected {expected_change}, "
-                    f"received {result.chip_change}"
+                    f"Expected {expected_change}."
                 )
             )
-
-    # -----------------------------------------------------
-    # POT VALIDATION
-    # -----------------------------------------------------
-
-    total_bets = sum(
-        result.bet_amount
-        for result in data.results
-    )
-
-    total_payouts = sum(
-        result.payout
-        for result in data.results
-    )
-
-    if total_bets <= 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Pot must be greater than 0"
-        )
-
-    if total_bets != total_payouts:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Pot does not balance. "
-                f"Total bets: {total_bets}, "
-                f"total payouts: {total_payouts}"
-            )
-        )
-
-    total_change = sum(
-        result.chip_change
-        for result in data.results
-    )
-
-    if total_change != 0:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Hand does not balance. "
-                f"Chip difference: {total_change}"
-            )
-        )
-
-    # At least one non-folded player must exist.
-    non_folded_players = [
-        result
-        for result in data.results
-        if not result.folded
-    ]
-
-    if not non_folded_players:
-        raise HTTPException(
-            status_code=400,
-            detail="At least one player must remain in the hand"
-        )
-
-    # -----------------------------------------------------
-    # PLAYER / BALANCE VALIDATION
-    # -----------------------------------------------------
-
-    session_players = {}
-
-    for result in data.results:
 
         session_player = db.query(
             models.SessionPlayer
@@ -503,82 +437,28 @@ def record_hand(
                 )
             )
 
-        if result.bet_amount > session_player.current_chips:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"Player {result.player_id} only has "
-                    f"{session_player.current_chips} chips "
-                    f"but attempted to bet "
-                    f"{result.bet_amount}"
-                )
-            )
-
-        new_balance = (
-            session_player.current_chips
-            + result.chip_change
-        )
-
-        if new_balance < 0:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"Player {result.player_id} would end "
-                    f"with a negative chip balance"
-                )
-            )
-
-        session_players[
-            result.player_id
-        ] = session_player
-
-    # -----------------------------------------------------
-    # NEXT HAND NUMBER
-    # -----------------------------------------------------
-
-    last_hand = (
-        db.query(models.Hand)
-        .filter(
-            models.Hand.session_id == session_id
-        )
-        .order_by(
-            models.Hand.hand_number.desc()
-        )
-        .first()
-    )
+    last_hand = db.query(models.Hand).filter(
+        models.Hand.session_id == session_id
+    ).order_by(
+        models.Hand.hand_number.desc()
+    ).first()
 
     next_hand_number = (
-        last_hand.hand_number + 1
-        if last_hand
-        else 1
+        1
+        if not last_hand
+        else last_hand.hand_number + 1
     )
-
-    # -----------------------------------------------------
-    # CREATE HAND
-    # -----------------------------------------------------
 
     hand = models.Hand(
         session_id=session_id,
         hand_number=next_hand_number,
-        game_type=data.game_type.upper()
+        game_type=game_type
     )
 
     db.add(hand)
     db.flush()
 
-    # -----------------------------------------------------
-    # SAVE RESULTS + UPDATE STACKS
-    # -----------------------------------------------------
-
     for result in data.results:
-
-        session_player = session_players[
-            result.player_id
-        ]
-
-        session_player.current_chips += (
-            result.chip_change
-        )
 
         hand_result = models.HandResult(
             hand_id=hand.id,
@@ -591,38 +471,94 @@ def record_hand(
 
         db.add(hand_result)
 
-    try:
-        db.commit()
-        db.refresh(hand)
-
-    except Exception:
-        db.rollback()
-        raise
+    db.commit()
+    db.refresh(hand)
 
     return {
         "message": "Hand recorded successfully",
+        "hand_id": hand.id,
+        "hand_number": hand.hand_number,
+        "game_type": hand.game_type,
 
-        "hand": {
-            "id": hand.id,
-            "hand_number": hand.hand_number,
-            "game_type": hand.game_type,
-            "pot": total_bets
-        },
+        "pot": sum(
+            result.bet_amount
+            for result in data.results
+        ),
 
-        "results": [
-            {
+        "balance": total_chip_change
+    }
+
+
+# =========================================================
+# GET HAND HISTORY
+# =========================================================
+
+@app.get("/sessions/{session_id}/hands")
+def get_hand_history(
+    session_id: int,
+    db: Session = Depends(get_db)
+):
+    session = db.query(models.GameSession).filter(
+        models.GameSession.id == session_id
+    ).first()
+
+    if not session:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found"
+        )
+
+    hands = db.query(models.Hand).filter(
+        models.Hand.session_id == session_id
+    ).order_by(
+        models.Hand.hand_number.desc()
+    ).all()
+
+    hand_history = []
+
+    for hand in hands:
+
+        results = db.query(models.HandResult).filter(
+            models.HandResult.hand_id == hand.id
+        ).all()
+
+        result_data = []
+        pot = 0
+
+        for result in results:
+
+            player = db.query(models.Player).filter(
+                models.Player.id == result.player_id
+            ).first()
+
+            pot += result.bet_amount
+
+            result_data.append({
                 "player_id": result.player_id,
+                "player_name": (
+                    player.name
+                    if player
+                    else "Unknown"
+                ),
                 "bet_amount": result.bet_amount,
                 "payout": result.payout,
                 "chip_change": result.chip_change,
-                "folded": result.folded,
-                "current_chips":
-                    session_players[
-                        result.player_id
-                    ].current_chips
-            }
-            for result in data.results
-        ]
+                "folded": result.folded
+            })
+
+        hand_history.append({
+            "hand_id": hand.id,
+            "hand_number": hand.hand_number,
+            "game_type": hand.game_type,
+            "pot": pot,
+            "created_at": hand.created_at,
+            "results": result_data
+        })
+
+    return {
+        "session_id": session_id,
+        "total_hands": len(hand_history),
+        "hands": hand_history
     }
 
 
@@ -652,9 +588,7 @@ def cash_out_player(
             detail="Session is not active"
         )
 
-    session_player = db.query(
-        models.SessionPlayer
-    ).filter(
+    session_player = db.query(models.SessionPlayer).filter(
         models.SessionPlayer.session_id == session_id,
         models.SessionPlayer.player_id == data.player_id
     ).first()
@@ -677,7 +611,84 @@ def cash_out_player(
             detail="Final chips cannot be negative"
         )
 
+    # =====================================================
+    # CALCULATE ESTIMATED STACK BEFORE CASH OUT
+    # =====================================================
+
+    transactions = db.query(models.Transaction).filter(
+        models.Transaction.session_id == session_id,
+        models.Transaction.player_id == data.player_id
+    ).all()
+
+    total_buy_in = sum(
+        transaction.chip_amount
+        for transaction in transactions
+        if transaction.transaction_type == "BUY_IN"
+    )
+
+    total_rebuy = sum(
+        transaction.chip_amount
+        for transaction in transactions
+        if transaction.transaction_type == "REBUY"
+    )
+
+    total_returned = sum(
+        transaction.chip_amount
+        for transaction in transactions
+        if transaction.transaction_type == "RETURN_CHIPS"
+    )
+
+    hands = db.query(models.Hand).filter(
+        models.Hand.session_id == session_id
+    ).all()
+
+    hand_ids = [
+        hand.id
+        for hand in hands
+    ]
+
+    if hand_ids:
+
+        hand_results = db.query(
+            models.HandResult
+        ).filter(
+            models.HandResult.hand_id.in_(hand_ids),
+            models.HandResult.player_id == data.player_id
+        ).all()
+
+    else:
+
+        hand_results = []
+
+    gameplay_change = sum(
+        result.chip_change
+        for result in hand_results
+    )
+
+    estimated_chips = (
+        total_buy_in
+        + total_rebuy
+        - total_returned
+        + gameplay_change
+    )
+
+    tracking_difference = (
+        data.final_chips
+        - estimated_chips
+    )
+
+    # =====================================================
+    # RETURN PHYSICAL CHIPS TO BANK
+    # =====================================================
+
     session.available_bank_chips += data.final_chips
+
+    # =====================================================
+    # STORE CASH OUT RECONCILIATION
+    # =====================================================
+
+    session_player.cashout_chips = data.final_chips
+    session_player.tracking_difference = tracking_difference
 
     session_player.current_chips = 0
     session_player.status = "CASHED_OUT"
@@ -690,22 +701,29 @@ def cash_out_player(
     )
 
     db.add(transaction)
+
     db.commit()
     db.refresh(transaction)
 
     return {
         "message": "Player cashed out successfully",
+
         "player_id": data.player_id,
+
         "chips_returned": data.final_chips,
-        "player_current_chips": 0,
+
+        "estimated_chips": estimated_chips,
+
+        "tracking_difference": tracking_difference,
+
         "status": session_player.status,
-        "available_bank_chips":
-            session.available_bank_chips
+
+        "available_bank_chips": session.available_bank_chips
     }
 
 
 # =========================================================
-# SESSION DASHBOARD
+# DASHBOARD
 # =========================================================
 
 @app.get("/sessions/{session_id}/dashboard")
@@ -729,25 +747,94 @@ def get_session_dashboard(
         models.SessionPlayer.session_id == session_id
     ).all()
 
+    all_transactions = db.query(
+        models.Transaction
+    ).filter(
+        models.Transaction.session_id == session_id
+    ).order_by(
+        models.Transaction.created_at.asc()
+    ).all()
+
+    # =====================================================
+    # PHYSICAL BANK ACCOUNTING
+    # =====================================================
+
+    total_issued = 0
+    total_returned_to_bank = 0
+
+    for transaction in all_transactions:
+
+        if transaction.transaction_type in [
+            "BUY_IN",
+            "REBUY"
+        ]:
+
+            total_issued += transaction.chip_amount
+
+        elif transaction.transaction_type in [
+            "RETURN_CHIPS",
+            "CASH_OUT"
+        ]:
+
+            total_returned_to_bank += transaction.chip_amount
+
+    chips_on_table = (
+        total_issued
+        - total_returned_to_bank
+    )
+
+    accounted_chips = (
+        session.available_bank_chips
+        + chips_on_table
+    )
+
+    chip_difference = (
+        session.total_bank_chips
+        - accounted_chips
+    )
+
+    # =====================================================
+    # GAMEPLAY / HAND DATA
+    # =====================================================
+
+    hands = db.query(models.Hand).filter(
+        models.Hand.session_id == session_id
+    ).all()
+
+    hand_ids = [
+        hand.id
+        for hand in hands
+    ]
+
+    if hand_ids:
+
+        all_hand_results = db.query(
+            models.HandResult
+        ).filter(
+            models.HandResult.hand_id.in_(hand_ids)
+        ).all()
+
+    else:
+
+        all_hand_results = []
+
+    # =====================================================
+    # PLAYER DATA
+    # =====================================================
+
     players_data = []
-    player_chip_total = 0
 
     for session_player in session_players:
 
         player = db.query(models.Player).filter(
-            models.Player.id ==
-            session_player.player_id
+            models.Player.id == session_player.player_id
         ).first()
 
-        transactions = db.query(
-            models.Transaction
-        ).filter(
-            models.Transaction.session_id == session_id,
-            models.Transaction.player_id ==
-            session_player.player_id
-        ).order_by(
-            models.Transaction.created_at.asc()
-        ).all()
+        player_transactions = [
+            transaction
+            for transaction in all_transactions
+            if transaction.player_id == session_player.player_id
+        ]
 
         total_buy_in = 0
         total_rebuy = 0
@@ -756,18 +843,22 @@ def get_session_dashboard(
 
         transaction_history = []
 
-        for transaction in transactions:
+        for transaction in player_transactions:
 
             if transaction.transaction_type == "BUY_IN":
+
                 total_buy_in += transaction.chip_amount
 
             elif transaction.transaction_type == "REBUY":
+
                 total_rebuy += transaction.chip_amount
 
             elif transaction.transaction_type == "RETURN_CHIPS":
+
                 total_returned += transaction.chip_amount
 
             elif transaction.transaction_type == "CASH_OUT":
+
                 total_cashed_out += transaction.chip_amount
 
             transaction_history.append({
@@ -782,51 +873,107 @@ def get_session_dashboard(
             + total_rebuy
         )
 
-        total_received = (
+        total_received_back = (
             total_returned
             + total_cashed_out
         )
 
-        live_net_position = (
-            session_player.current_chips
-            + total_returned
+        net = (
+            total_received_back
             - total_invested
         )
 
-        final_net_result = (
-            total_received
-            - total_invested
+        # =================================================
+        # ESTIMATED GAMEPLAY STACK
+        # =================================================
+
+        player_hand_results = [
+            result
+            for result in all_hand_results
+            if result.player_id == session_player.player_id
+        ]
+
+        gameplay_change = sum(
+            result.chip_change
+            for result in player_hand_results
         )
 
-        player_chip_total += (
-            session_player.current_chips
+        estimated_chips_before_cashout = (
+            total_buy_in
+            + total_rebuy
+            - total_returned
+            + gameplay_change
+        )
+
+        estimated_chips = (
+            estimated_chips_before_cashout
+            if session_player.status == "ACTIVE"
+            else 0
         )
 
         players_data.append({
             "player_id": player.id,
             "name": player.name,
             "status": session_player.status,
+
             "current_chips": session_player.current_chips,
+
+            "estimated_chips": estimated_chips,
+            "gameplay_change": gameplay_change,
+
             "total_buy_in": total_buy_in,
             "total_rebuy": total_rebuy,
             "total_invested": total_invested,
+
             "total_returned": total_returned,
             "total_cashed_out": total_cashed_out,
-            "total_received": total_received,
-            "live_net_position": live_net_position,
-            "net_result": final_net_result,
+            "total_received_back": total_received_back,
+
+            "cashout_chips": session_player.cashout_chips,
+
+            "tracking_difference":
+                session_player.tracking_difference,
+
+            "net": net,
+
             "transactions": transaction_history
         })
 
-    accounted_chips = (
-        session.available_bank_chips
-        + player_chip_total
+    # =====================================================
+    # GAME-LEVEL RECONCILIATION
+    # =====================================================
+
+    total_tracking_difference = sum(
+        player["tracking_difference"] or 0
+        for player in players_data
     )
 
-    chip_difference = (
-        session.total_bank_chips
-        - accounted_chips
+    total_player_result = sum(
+        player["net"]
+        for player in players_data
+        if player["status"] == "CASHED_OUT"
     )
+
+    all_players_cashed_out = (
+        len(players_data) > 0
+        and all(
+            player["status"] == "CASHED_OUT"
+            for player in players_data
+        )
+    )
+
+    reconciliation_balanced = (
+        chip_difference == 0
+        and total_tracking_difference == 0
+        and (
+            not all_players_cashed_out
+            or total_player_result == 0
+        )
+    )
+
+    # =====================================================
+    # RESPONSE
+    # =====================================================
 
     return {
         "session": {
@@ -838,20 +985,37 @@ def get_session_dashboard(
         },
 
         "bank": {
-            "total_chips":
-                session.total_bank_chips,
+            "total_chips": session.total_bank_chips,
+            "available_chips": session.available_bank_chips,
 
-            "available_chips":
-                session.available_bank_chips,
+            "total_issued": total_issued,
+            "total_returned": total_returned_to_bank,
 
-            "chips_with_players":
-                player_chip_total,
+            "chips_on_table": chips_on_table,
 
-            "accounted_chips":
-                accounted_chips,
+            "accounted_chips": accounted_chips,
 
-            "difference":
-                chip_difference
+            "difference": chip_difference
+        },
+
+        "reconciliation": {
+            "physical_difference": chip_difference,
+
+            "tracking_difference":
+                total_tracking_difference,
+
+            "player_result_difference":
+                total_player_result,
+
+            "all_players_cashed_out":
+                all_players_cashed_out,
+
+            "balanced":
+                reconciliation_balanced
+        },
+
+        "gameplay": {
+            "total_hands": len(hands)
         },
 
         "players": players_data
@@ -892,11 +1056,11 @@ def end_session(
     ).all()
 
     if active_players and not data.force:
+
         raise HTTPException(
             status_code=400,
             detail={
-                "message":
-                    "Some players have not cashed out",
+                "message": "Some players have not cashed out",
 
                 "active_player_ids": [
                     player.player_id
@@ -905,20 +1069,38 @@ def end_session(
             }
         )
 
-    session_players = db.query(
-        models.SessionPlayer
+    transactions = db.query(
+        models.Transaction
     ).filter(
-        models.SessionPlayer.session_id == session_id
+        models.Transaction.session_id == session_id
     ).all()
 
-    chips_with_players = sum(
-        player.current_chips
-        for player in session_players
+    total_issued = sum(
+        transaction.chip_amount
+        for transaction in transactions
+        if transaction.transaction_type in [
+            "BUY_IN",
+            "REBUY"
+        ]
+    )
+
+    total_returned = sum(
+        transaction.chip_amount
+        for transaction in transactions
+        if transaction.transaction_type in [
+            "RETURN_CHIPS",
+            "CASH_OUT"
+        ]
+    )
+
+    chips_on_table = (
+        total_issued
+        - total_returned
     )
 
     accounted_chips = (
         session.available_bank_chips
-        + chips_with_players
+        + chips_on_table
     )
 
     difference = (
@@ -927,11 +1109,11 @@ def end_session(
     )
 
     if difference != 0 and not data.force:
+
         raise HTTPException(
             status_code=400,
             detail={
-                "message":
-                    "Chip inventory does not balance",
+                "message": "Chip inventory does not balance",
 
                 "total_bank_chips":
                     session.total_bank_chips,
@@ -939,21 +1121,46 @@ def end_session(
                 "available_bank_chips":
                     session.available_bank_chips,
 
-                "chips_with_players":
-                    chips_with_players,
+                "total_issued":
+                    total_issued,
+
+                "total_returned":
+                    total_returned,
+
+                "chips_on_table":
+                    chips_on_table,
 
                 "difference":
                     difference
             }
         )
 
+    if chips_on_table != 0 and not data.force:
+
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message":
+                    "Some physical chips are still on the table",
+
+                "chips_on_table":
+                    chips_on_table
+            }
+        )
+
     session.status = "COMPLETED"
+
     db.commit()
 
     return {
-        "message": "Session completed successfully",
-        "session_id": session.id,
-        "status": session.status,
+        "message":
+            "Session completed successfully",
+
+        "session_id":
+            session.id,
+
+        "status":
+            session.status,
 
         "bank": {
             "total_chips":
@@ -962,128 +1169,21 @@ def end_session(
             "available_chips":
                 session.available_bank_chips,
 
-            "chips_with_players":
-                chips_with_players,
+            "total_issued":
+                total_issued,
+
+            "total_returned":
+                total_returned,
+
+            "chips_on_table":
+                chips_on_table,
 
             "difference":
                 difference
         }
     }
 # =========================================================
-# HAND HISTORY
-# =========================================================
-
-@app.get("/sessions/{session_id}/hands")
-def get_hand_history(
-    session_id: int,
-    db: Session = Depends(get_db)
-):
-    # -----------------------------------------------------
-    # CHECK SESSION
-    # -----------------------------------------------------
-
-    session = db.query(models.GameSession).filter(
-        models.GameSession.id == session_id
-    ).first()
-
-    if not session:
-        raise HTTPException(
-            status_code=404,
-            detail="Session not found"
-        )
-
-    # -----------------------------------------------------
-    # GET HANDS
-    # Newest hand first
-    # -----------------------------------------------------
-
-    hands = (
-        db.query(models.Hand)
-        .filter(
-            models.Hand.session_id == session_id
-        )
-        .order_by(
-            models.Hand.hand_number.desc()
-        )
-        .all()
-    )
-
-    history = []
-
-    # -----------------------------------------------------
-    # BUILD HISTORY
-    # -----------------------------------------------------
-
-    for hand in hands:
-
-        results = (
-            db.query(models.HandResult)
-            .filter(
-                models.HandResult.hand_id == hand.id
-            )
-            .all()
-        )
-
-        hand_results = []
-
-        total_pot = 0
-
-        for result in results:
-
-            player = db.query(models.Player).filter(
-                models.Player.id == result.player_id
-            ).first()
-
-            total_pot += result.bet_amount
-
-            hand_results.append({
-                "player_id": result.player_id,
-
-                "name": (
-                    player.name
-                    if player
-                    else f"Player {result.player_id}"
-                ),
-
-                "bet_amount":
-                    result.bet_amount,
-
-                "payout":
-                    result.payout,
-
-                "chip_change":
-                    result.chip_change,
-
-                "folded":
-                    result.folded,
-
-                "winner":
-                    result.payout > 0
-            })
-
-        history.append({
-            "id":
-                hand.id,
-
-            "hand_number":
-                hand.hand_number,
-
-            "game_type":
-                hand.game_type,
-
-            "pot":
-                total_pot,
-
-            "created_at":
-                hand.created_at,
-
-            "results":
-                hand_results
-        })
-
-    return history
-# =========================================================
-# SETTLEMENT
+# GET SETTLEMENT
 # =========================================================
 
 @app.get("/sessions/{session_id}/settlement")
@@ -1107,107 +1207,95 @@ def get_settlement(
         models.SessionPlayer.session_id == session_id
     ).all()
 
-    standings = []
+    if not session_players:
+        raise HTTPException(
+            status_code=400,
+            detail="No players found in this session"
+        )
+
+    active_players = [
+        player
+        for player in session_players
+        if player.status == "ACTIVE"
+    ]
+
+    if active_players:
+        raise HTTPException(
+            status_code=400,
+            detail="All players must cash out before settlement can be calculated"
+        )
+
+    settlements = []
+    creditors = []
+    debtors = []
 
     for session_player in session_players:
         player = db.query(models.Player).filter(
             models.Player.id == session_player.player_id
         ).first()
 
-        transactions = db.query(
-            models.Transaction
-        ).filter(
+        transactions = db.query(models.Transaction).filter(
             models.Transaction.session_id == session_id,
             models.Transaction.player_id == session_player.player_id
         ).all()
 
-        total_buy_in = 0
-        total_rebuy = 0
-        total_returned = 0
-        total_cashed_out = 0
-
-        for transaction in transactions:
-            if transaction.transaction_type == "BUY_IN":
-                total_buy_in += transaction.chip_amount
-
-            elif transaction.transaction_type == "REBUY":
-                total_rebuy += transaction.chip_amount
-
-            elif transaction.transaction_type == "RETURN_CHIPS":
-                total_returned += transaction.chip_amount
-
-            elif transaction.transaction_type == "CASH_OUT":
-                total_cashed_out += transaction.chip_amount
-
-        total_invested = (
-            total_buy_in
-            + total_rebuy
+        total_invested = sum(
+            transaction.chip_amount
+            for transaction in transactions
+            if transaction.transaction_type in [
+                "BUY_IN",
+                "REBUY"
+            ]
         )
 
-        total_received = (
-            total_returned
-            + total_cashed_out
+        total_received = sum(
+            transaction.chip_amount
+            for transaction in transactions
+            if transaction.transaction_type in [
+                "RETURN_CHIPS",
+                "CASH_OUT"
+            ]
         )
 
-        net_result = (
+        net = (
             total_received
             - total_invested
         )
 
-        standings.append({
-            "player_id": player.id,
-            "name": player.name,
-            "total_invested": total_invested,
-            "total_received": total_received,
-            "net_result": net_result
-        })
+        if net > 0:
+            creditors.append({
+                "player_id": player.id,
+                "name": player.name,
+                "amount": net
+            })
 
-    # -----------------------------------------------------
-    # VERIFY FINAL RESULTS BALANCE
-    # -----------------------------------------------------
+        elif net < 0:
+            debtors.append({
+                "player_id": player.id,
+                "name": player.name,
+                "amount": abs(net)
+            })
 
-    total_net = sum(
-        player["net_result"]
-        for player in standings
+    total_credit = sum(
+        player["amount"]
+        for player in creditors
     )
 
-    if total_net != 0:
-        return {
-            "balanced": False,
-            "difference": total_net,
-            "standings": sorted(
-                standings,
-                key=lambda player: player["net_result"],
-                reverse=True
-            ),
-            "payments": []
-        }
+    total_debt = sum(
+        player["amount"]
+        for player in debtors
+    )
 
-    # -----------------------------------------------------
-    # SPLIT WINNERS / LOSERS
-    # -----------------------------------------------------
-
-    creditors = [
-        {
-            "player_id": player["player_id"],
-            "name": player["name"],
-            "amount": player["net_result"]
-        }
-        for player in standings
-        if player["net_result"] > 0
-    ]
-
-    debtors = [
-        {
-            "player_id": player["player_id"],
-            "name": player["name"],
-            "amount": abs(player["net_result"])
-        }
-        for player in standings
-        if player["net_result"] < 0
-    ]
-
-    payments = []
+    if total_credit != total_debt:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": "Player results do not balance",
+                "total_credit": total_credit,
+                "total_debt": total_debt,
+                "difference": total_credit - total_debt
+            }
+        )
 
     creditor_index = 0
     debtor_index = 0
@@ -1224,23 +1312,15 @@ def get_settlement(
             debtor["amount"]
         )
 
-        if amount > 0:
-            payments.append({
-                "from_player_id":
-                    debtor["player_id"],
+        settlements.append({
+            "from_player_id": debtor["player_id"],
+            "from_player_name": debtor["name"],
 
-                "from_player":
-                    debtor["name"],
+            "to_player_id": creditor["player_id"],
+            "to_player_name": creditor["name"],
 
-                "to_player_id":
-                    creditor["player_id"],
-
-                "to_player":
-                    creditor["name"],
-
-                "amount":
-                    amount
-            })
+            "amount": amount
+        })
 
         creditor["amount"] -= amount
         debtor["amount"] -= amount
@@ -1252,14 +1332,9 @@ def get_settlement(
             debtor_index += 1
 
     return {
-        "balanced": True,
-        "difference": 0,
-
-        "standings": sorted(
-            standings,
-            key=lambda player: player["net_result"],
-            reverse=True
-        ),
-
-        "payments": payments
+        "session_id": session_id,
+        "session_name": session.name,
+        "status": session.status,
+        "settlement_count": len(settlements),
+        "settlements": settlements
     }

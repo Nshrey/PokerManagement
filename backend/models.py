@@ -106,6 +106,16 @@ class SessionPlayer(Base):
         default="ACTIVE"
     )
 
+    cashout_chips = Column(
+        Integer,
+        nullable=True
+    )
+
+    tracking_difference = Column(
+        Integer,
+        nullable=True
+    )
+
     session = relationship(
         "GameSession",
         back_populates="players"
@@ -115,7 +125,6 @@ class SessionPlayer(Base):
         "Player",
         back_populates="sessions"
     )
-
 
 class Transaction(Base):
     __tablename__ = "transactions"

@@ -886,3 +886,260 @@ select:focus {
     font-size: 18px;
   }
 }
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 20px;
+}
+
+.cashout-modal {
+  width: 100%;
+  max-width: 430px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 14px;
+  padding: 24px;
+}
+
+.cashout-modal h2 {
+  margin-top: 0;
+}
+
+.cashout-modal p {
+  color: #8b949e;
+}
+
+.cashout-modal input {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.cashout-summary {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.cashout-summary div {
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.cashout-summary span {
+  display: block;
+  color: #8b949e;
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+
+.cashout-summary strong {
+  font-size: 18px;
+}
+
+.cashout-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.cashout-modal-actions button {
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid #30363d;
+  cursor: pointer;
+}
+/* =========================================================
+   HAND HISTORY
+   ========================================================= */
+
+.hand-history-card {
+  margin-top: 24px;
+}
+
+.hand-history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 18px;
+}
+
+.hand-history-header h2 {
+  margin: 0;
+}
+
+.hand-history-header > span {
+  color: #8b949e;
+  font-size: 14px;
+}
+
+.hand-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.hand-history-item {
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 12px;
+  padding: 18px;
+}
+
+.hand-history-item-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+
+  border-bottom: 1px solid #30363d;
+}
+
+.hand-history-item-header h3 {
+  margin: 0 0 5px;
+  font-size: 18px;
+}
+
+.hand-history-item-header span {
+  color: #8b949e;
+  font-size: 14px;
+}
+
+.hand-winner {
+  color: #8b949e;
+  font-size: 14px;
+}
+
+.hand-winner strong {
+  color: #3fb950;
+}
+
+.hand-history-results {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hand-history-player {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+
+  gap: 20px;
+
+  padding: 12px 14px;
+
+  background: #161b22;
+  border: 1px solid #21262d;
+  border-radius: 9px;
+}
+
+.history-player-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  min-width: 180px;
+}
+
+.history-player-name strong {
+  font-size: 15px;
+}
+
+.history-player-name span {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+
+  padding: 3px 6px;
+
+  border-radius: 5px;
+}
+
+.history-winner {
+  color: #3fb950;
+  background: rgba(46, 160, 67, 0.15);
+  border: 1px solid rgba(46, 160, 67, 0.4);
+}
+
+.history-player-folded {
+  opacity: 0.55;
+}
+
+.history-player-folded .history-player-name span {
+  color: #8b949e;
+  background: #21262d;
+}
+
+.history-player-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(90px, 1fr));
+  gap: 20px;
+
+  text-align: right;
+}
+
+.history-player-stats span {
+  color: #8b949e;
+  font-size: 13px;
+}
+
+.history-player-stats strong {
+  color: #f0f3f6;
+  margin-left: 4px;
+}
+
+.positive-result {
+  color: #3fb950 !important;
+}
+
+.negative-result {
+  color: #f85149 !important;
+}
+
+/* =========================================================
+   MOBILE
+   ========================================================= */
+
+@media (max-width: 700px) {
+  .hand-history-item-header {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .hand-history-player {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .history-player-name {
+    min-width: 0;
+  }
+
+  .history-player-stats {
+    grid-template-columns: repeat(3, 1fr);
+    text-align: left;
+    gap: 8px;
+  }
+
+  .history-player-stats span {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .history-player-stats strong {
+    margin-left: 0;
+  }
+}

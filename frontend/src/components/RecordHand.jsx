@@ -10,17 +10,25 @@ function RecordHand({ players, sessionId, gameType, apiUrl, onRecorded }) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
+  // =====================================================
+  // POT
+  // =====================================================
+
   const pot = useMemo(() => {
     return activePlayers.reduce((sum, player) => {
       return sum + Number(bets[player.player_id] || 0);
     }, 0);
   }, [bets, activePlayers]);
 
+  // =====================================================
+  // FOLD
+  // =====================================================
+
   const toggleFold = (playerId) => {
     setFoldedIds((current) => {
-      const isAlreadyFolded = current.includes(playerId);
+      const alreadyFolded = current.includes(playerId);
 
-      if (isAlreadyFolded) {
+      if (alreadyFolded) {
         return current.filter((id) => id !== playerId);
       }
 
@@ -31,6 +39,10 @@ function RecordHand({ players, sessionId, gameType, apiUrl, onRecorded }) {
       return [...current, playerId];
     });
   };
+
+  // =====================================================
+  // WINNER
+  // =====================================================
 
   const toggleWinner = (playerId) => {
     if (foldedIds.includes(playerId)) {
@@ -43,6 +55,10 @@ function RecordHand({ players, sessionId, gameType, apiUrl, onRecorded }) {
         : [...current, playerId],
     );
   };
+
+  // =====================================================
+  // CALCULATE RESULT
+  // =====================================================
 
   const calculatedResults = useMemo(() => {
     if (winnerIds.length === 0 || pot <= 0) {
@@ -91,12 +107,20 @@ function RecordHand({ players, sessionId, gameType, apiUrl, onRecorded }) {
     0,
   );
 
+  // =====================================================
+  // BET INPUT
+  // =====================================================
+
   const updateBet = (playerId, value) => {
     setBets((current) => ({
       ...current,
       [playerId]: value,
     }));
   };
+
+  // =====================================================
+  // RECORD HAND
+  // =====================================================
 
   const recordHand = async () => {
     setError("");
@@ -125,6 +149,10 @@ function RecordHand({ players, sessionId, gameType, apiUrl, onRecorded }) {
       return;
     }
 
+    // ---------------------------------------------------
+    // Validate estimated stacks
+    // ---------------------------------------------------
+
     for (const player of activePlayers) {
       const bet = Number(bets[player.player_id] || 0);
 
@@ -133,11 +161,17 @@ function RecordHand({ players, sessionId, gameType, apiUrl, onRecorded }) {
         return;
       }
 
-      if (bet > player.current_chips) {
-        setError(`${player.name} only has ${player.current_chips} chips.`);
+      if (bet > player.estimated_chips) {
+        setError(
+          `${player.name} only has an estimated ${player.estimated_chips} chips.`,
+        );
         return;
       }
     }
+
+    // ---------------------------------------------------
+    // Hand must conserve chips
+    // ---------------------------------------------------
 
     if (totalChange !== 0) {
       setError(`Calculated hand does not balance. Difference: ${totalChange}`);
@@ -162,9 +196,11 @@ function RecordHand({ players, sessionId, gameType, apiUrl, onRecorded }) {
     try {
       const response = await fetch(`${apiUrl}/sessions/${sessionId}/hands`, {
         method: "POST",
+
         headers: {
           "Content-Type": "application/json",
         },
+
         body: JSON.stringify({
           game_type: gameType,
           results,
@@ -181,11 +217,14 @@ function RecordHand({ players, sessionId, gameType, apiUrl, onRecorded }) {
         );
       }
 
+      // Reset form
       setBets({});
       setWinnerIds([]);
       setFoldedIds([]);
 
-      await onRecorded();
+      if (onRecorded) {
+        await onRecorded();
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -193,9 +232,13 @@ function RecordHand({ players, sessionId, gameType, apiUrl, onRecorded }) {
     }
   };
 
+  // =====================================================
+  // UI
+  // =====================================================
+
   return (
-    <section className="card record-hand-card">
-      <div className="record-hand-header">
+    <section className="card hand-card">
+      <div className="hand-header">
         <div>
           <h2>Record Hand</h2>
 
@@ -208,116 +251,128 @@ function RecordHand({ players, sessionId, gameType, apiUrl, onRecorded }) {
         <div className="hand-pot">Pot: {pot}</div>
       </div>
 
-      <div className="hand-player-list">
-        {activePlayers.map((player) => {
-          const isWinner = winnerIds.includes(player.player_id);
-
-          const isFolded = foldedIds.includes(player.player_id);
-
-          return (
-            <div
-              className={`hand-player-row ${
-                isFolded ? "hand-player-folded" : ""
-              }`}
-              key={player.player_id}
-            >
-              <div className="hand-player-info">
-                <strong>{player.name}</strong>
-
-                <span>Current: {player.current_chips}</span>
-              </div>
-
-              <input
-                type="number"
-                min="0"
-                max={player.current_chips}
-                placeholder="Bet"
-                value={bets[player.player_id] || ""}
-                onChange={(event) =>
-                  updateBet(player.player_id, event.target.value)
-                }
-              />
-
-              <button
-                type="button"
-                className={
-                  isFolded ? "fold-button selected-fold" : "fold-button"
-                }
-                onClick={() => toggleFold(player.player_id)}
-              >
-                {isFolded ? "✓ Folded" : "Fold"}
-              </button>
-
-              <button
-                type="button"
-                className={
-                  isWinner ? "winner-button selected-winner" : "winner-button"
-                }
-                disabled={isFolded}
-                onClick={() => toggleWinner(player.player_id)}
-              >
-                {isWinner ? "✓ Winner" : "Winner"}
-              </button>
-            </div>
-          );
-        })}
-      </div>
-
-      {calculatedResults.length > 0 && (
-        <div className="hand-preview">
-          <h3>Calculated Result</h3>
-
-          {calculatedResults.map((result) => (
-            <div className="hand-result-row" key={result.player_id}>
-              <span>
-                {result.name}
-                {result.folded ? " • FOLDED" : ""}
-              </span>
-
-              <span>Bet: {result.bet}</span>
-
-              <span>Payout: {result.payout}</span>
-
-              <strong
-                className={
-                  result.chip_change > 0
-                    ? "positive-result"
-                    : result.chip_change < 0
-                      ? "negative-result"
-                      : ""
-                }
-              >
-                {result.chip_change > 0 ? "+" : ""}
-                {result.chip_change}
-              </strong>
-            </div>
-          ))}
-
-          <div className="hand-total">
-            Balance:{" "}
-            <span
-              className={
-                totalChange === 0 ? "positive-result" : "negative-result"
-              }
-            >
-              {totalChange}
-            </span>
-          </div>
+      {activePlayers.length < 2 ? (
+        <div className="empty">
+          Add at least two active players to record a hand.
         </div>
+      ) : (
+        <>
+          <div className="hand-player-list">
+            {activePlayers.map((player) => {
+              const isWinner = winnerIds.includes(player.player_id);
+
+              const isFolded = foldedIds.includes(player.player_id);
+
+              return (
+                <div
+                  className={`hand-player-row ${
+                    isFolded ? "hand-player-folded" : ""
+                  }`}
+                  key={player.player_id}
+                >
+                  <div className="hand-player-info">
+                    <strong>{player.name}</strong>
+
+                    <span>Estimated: {player.estimated_chips}</span>
+                  </div>
+
+                  <input
+                    type="number"
+                    min="0"
+                    max={player.estimated_chips}
+                    placeholder="Bet"
+                    value={bets[player.player_id] || ""}
+                    onChange={(event) =>
+                      updateBet(player.player_id, event.target.value)
+                    }
+                  />
+
+                  <button
+                    type="button"
+                    className={
+                      isFolded ? "fold-button selected-fold" : "fold-button"
+                    }
+                    onClick={() => toggleFold(player.player_id)}
+                  >
+                    {isFolded ? "✓ Folded" : "Fold"}
+                  </button>
+
+                  <button
+                    type="button"
+                    className={
+                      isWinner
+                        ? "winner-button selected-winner"
+                        : "winner-button"
+                    }
+                    disabled={isFolded}
+                    onClick={() => toggleWinner(player.player_id)}
+                  >
+                    {isWinner ? "✓ Winner" : "Winner"}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {calculatedResults.length > 0 && (
+            <div className="hand-preview">
+              <h3>Calculated Result</h3>
+
+              {calculatedResults.map((result) => (
+                <div className="hand-result-row" key={result.player_id}>
+                  <span>
+                    {result.name}
+
+                    {result.folded ? " • FOLDED" : ""}
+                  </span>
+
+                  <span>Bet: {result.bet}</span>
+
+                  <span>Payout: {result.payout}</span>
+
+                  <strong
+                    className={
+                      result.chip_change > 0
+                        ? "positive-result"
+                        : result.chip_change < 0
+                          ? "negative-result"
+                          : ""
+                    }
+                  >
+                    {result.chip_change > 0 ? "+" : ""}
+
+                    {result.chip_change}
+                  </strong>
+                </div>
+              ))}
+
+              <div className="hand-total">
+                Balance:{" "}
+                <span
+                  className={
+                    totalChange === 0 ? "positive-result" : "negative-result"
+                  }
+                >
+                  {totalChange}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {error && <div className="error">{error}</div>}
+
+          <button
+            type="button"
+            className="create-button"
+            onClick={recordHand}
+            disabled={
+              saving || pot <= 0 || winnerIds.length === 0 || totalChange !== 0
+            }
+          >
+            {saving ? "Recording..." : "Record Hand"}
+          </button>
+        </>
       )}
-
-      {error && <div className="error">{error}</div>}
-
-      <button
-        type="button"
-        className="create-button"
-        onClick={recordHand}
-        disabled={
-          saving || pot <= 0 || winnerIds.length === 0 || totalChange !== 0
-        }
-      >
-        {saving ? "Recording..." : "Record Hand"}
-      </button>
     </section>
   );
 }

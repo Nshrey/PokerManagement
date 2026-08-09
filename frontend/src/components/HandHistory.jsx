@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
 
 function HandHistory({ sessionId, apiUrl, refreshKey }) {
-  const [hands, setHands] = useState([]);
+  const [history, setHistory] = useState(null);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
 
-  const loadHands = async () => {
+  // =====================================================
+  // LOAD HAND HISTORY
+  // =====================================================
+
+  const loadHistory = async () => {
     try {
-      setLoading(true);
       setError("");
 
       const response = await fetch(`${apiUrl}/sessions/${sessionId}/hands`);
@@ -22,104 +24,161 @@ function HandHistory({ sessionId, apiUrl, refreshKey }) {
         );
       }
 
-      setHands(data);
+      setHistory(data);
     } catch (err) {
       setError(err.message);
-    } finally {
-      setLoading(false);
     }
   };
 
+  // =====================================================
+  // RELOAD WHEN A HAND IS RECORDED
+  // =====================================================
+
   useEffect(() => {
-    loadHands();
+    loadHistory();
   }, [sessionId, refreshKey]);
 
-  if (loading) {
+  // =====================================================
+  // LOADING
+  // =====================================================
+
+  if (!history) {
     return (
       <section className="card hand-history-card">
         <h2>Hand History</h2>
-        <p>Loading hands...</p>
+
+        {error ? (
+          <div className="error">{error}</div>
+        ) : (
+          <p>Loading hand history...</p>
+        )}
       </section>
     );
   }
 
-  if (error) {
+  // =====================================================
+  // EMPTY
+  // =====================================================
+
+  if (history.hands.length === 0) {
     return (
       <section className="card hand-history-card">
-        <h2>Hand History</h2>
-        <div className="error">{error}</div>
+        <div className="hand-history-header">
+          <h2>Hand History</h2>
+
+          <span>0 hands</span>
+        </div>
+
+        <div className="empty">No hands recorded yet.</div>
       </section>
     );
   }
+
+  // =====================================================
+  // UI
+  // =====================================================
 
   return (
     <section className="card hand-history-card">
       <div className="hand-history-header">
-        <div>
-          <h2>Hand History</h2>
-          <p>
-            {hands.length} hand
-            {hands.length === 1 ? "" : "s"} recorded
-          </p>
-        </div>
+        <h2>Hand History</h2>
+
+        <span>
+          {history.total_hands} {history.total_hands === 1 ? "hand" : "hands"}
+        </span>
       </div>
 
-      {hands.length === 0 ? (
-        <div className="empty">No hands recorded yet.</div>
-      ) : (
-        <div className="hand-history-list">
-          {hands.map((hand) => (
-            <div className="history-hand" key={hand.id}>
-              <div className="history-hand-header">
-                <div>
-                  <strong>Hand #{hand.hand_number}</strong>
+      <div className="hand-history-list">
+        {history.hands.map((hand) => {
+          const winners = hand.results.filter((result) => result.payout > 0);
 
-                  <span>{hand.game_type.replace("_", " ")}</span>
+          return (
+            <div className="hand-history-item" key={hand.hand_id}>
+              {/* =========================================
+                  HAND HEADER
+                  ========================================= */}
+
+              <div className="hand-history-item-header">
+                <div>
+                  <h3>Hand #{hand.hand_number}</h3>
+
+                  <span>Pot: {hand.pot}</span>
                 </div>
 
-                <div className="history-pot">Pot: {hand.pot}</div>
+                <div className="hand-winner">
+                  {winners.length > 0 ? (
+                    <>
+                      Winner
+                      {winners.length > 1 ? "s" : ""}:{" "}
+                      <strong>
+                        {winners.map((winner) => winner.player_name).join(", ")}
+                      </strong>
+                    </>
+                  ) : (
+                    <span>No winner recorded</span>
+                  )}
+                </div>
               </div>
 
-              <div className="history-results">
-                {hand.results.map((result) => (
-                  <div className="history-result-row" key={result.player_id}>
-                    <div className="history-player">
-                      <strong>{result.name}</strong>
+              {/* =========================================
+                  PLAYER RESULTS
+                  ========================================= */}
 
-                      <div className="history-tags">
-                        {result.folded && (
-                          <span className="history-folded">Folded</span>
-                        )}
+              <div className="hand-history-results">
+                {hand.results.map((result) => {
+                  const isWinner = result.payout > 0;
 
-                        {result.winner && !result.folded && (
-                          <span className="history-winner">Winner</span>
+                  return (
+                    <div
+                      className={`hand-history-player ${
+                        result.folded ? "history-player-folded" : ""
+                      }`}
+                      key={result.player_id}
+                    >
+                      <div className="history-player-name">
+                        <strong>{result.player_name}</strong>
+
+                        {result.folded && <span>FOLDED</span>}
+
+                        {isWinner && (
+                          <span className="history-winner">WINNER</span>
                         )}
                       </div>
+
+                      <div className="history-player-stats">
+                        <span>
+                          Bet <strong>{result.bet_amount}</strong>
+                        </span>
+
+                        <span>
+                          Payout <strong>{result.payout}</strong>
+                        </span>
+
+                        <span>
+                          Change{" "}
+                          <strong
+                            className={
+                              result.chip_change > 0
+                                ? "positive-result"
+                                : result.chip_change < 0
+                                  ? "negative-result"
+                                  : ""
+                            }
+                          >
+                            {result.chip_change > 0 ? "+" : ""}
+
+                            {result.chip_change}
+                          </strong>
+                        </span>
+                      </div>
                     </div>
-
-                    <span>Bet {result.bet_amount}</span>
-
-                    <span>Payout {result.payout}</span>
-
-                    <strong
-                      className={
-                        result.chip_change > 0
-                          ? "positive-result"
-                          : result.chip_change < 0
-                            ? "negative-result"
-                            : "net-even"
-                      }
-                    >
-                      {result.chip_change > 0 ? "+" : ""}
-                      {result.chip_change}
-                    </strong>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
-          ))}
-        </div>
-      )}
+          );
+        })}
+      </div>
     </section>
   );
 }
